@@ -24,6 +24,7 @@ replibyte -c conf.yaml transformer list
  phone-number    | Generate a phone number (string only).
  random          | Randomize value but keep the same length (string only). [AAA]->[BBB]
  keep-first-char | Keep only the first character of the column.
+ constant        | Replace integer, floating-point and string values with configured constants.
  transient       | Does not modify the value.
  credit-card     | Generate a credit card number (string only).
  redacted        | Obfuscate your sensitive data (string only). [4242 4242 4242 4242]->[424****************]
@@ -276,6 +277,36 @@ SQL output:
 ```sql
 INSERT INTO public.my_table (payment_card) VALUE ('123####################');
 ```
+
+## Constant
+
+Use `constant` to give every value of the same type in a column a fixed replacement.
+For example, this configuration sets invoice totals to 10 whether the dump
+represents them as integers, decimals or quoted text.
+
+```yaml
+source:
+  connection_uri: $DATABASE_URL
+  transformers:
+    - database: public
+      table: invoices
+      columns:
+        - name: total
+          transformer_name: constant
+          transformer_options:
+            integer: 10
+            float: 10.0
+            string: "10.00"
+```
+
+The transformer selects the option by the type of each input value. Omitted
+options default to `0`, `0.0` and the empty string respectively. Nulls and
+other types are unchanged.
+
+For integers outside the YAML reader's 64-bit range, use a quoted decimal
+such as `integer: "18446744073709551616"`. The value must fit a signed
+128-bit integer. MongoDB also requires that the replacement fit the original
+BSON type (Int32 or Int64). A value outside that range stops the dump.
 
 ## Transient
 

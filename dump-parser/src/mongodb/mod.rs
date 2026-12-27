@@ -163,11 +163,11 @@ impl Archive {
         })
     }
 
-    pub fn alter_docs<F>(&mut self, alter_fn: F)
+    pub fn alter_docs<F, R>(&mut self, alter_fn: F) -> R
     where
-        F: FnOnce(&mut PrefixedCollections),
+        F: FnOnce(&mut PrefixedCollections) -> R,
     {
-        alter_fn(&mut self.prefixed_collections);
+        alter_fn(&mut self.prefixed_collections)
     }
 
     pub fn into_bytes(mut self) -> Result<Vec<u8>, Error> {

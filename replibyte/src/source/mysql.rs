@@ -329,7 +329,17 @@ fn transform_columns(
 
         let column =
             match transformer_by_db_and_table_and_column_name.get(table_and_column_name.as_str()) {
-                Some(transformer) => transformer.transform(column), // apply transformation on the column
+                Some(transformer) => {
+                    let mut replacement = transformer.transform(column);
+                    // The tokenizer preserves escapes in dump text. Only the
+                    // configured literal here starts as an unescaped string.
+                    if transformer.id() == "constant" {
+                        if let Column::StringValue(_, value) = &mut replacement {
+                            *value = value.replace('\\', "\\\\").replace('\'', "\\'");
+                        }
+                    }
+                    replacement
+                }
                 None => column,
             };
 
@@ -442,6 +452,31 @@ mod tests {
 
     fn get_invalid_mysql() -> Mysql<'static> {
         Mysql::new("127.0.0.1", 3306, "world", "root", "wrong_password")
+    }
+
+    #[test]
+    fn constant_escapes_mysql_text_without_reescaping_dump_values() {
+        let config: crate::config::ColumnConfig = serde_yaml::from_str(
+            "name: message\ntransformer_name: constant\ntransformer_options:\n  string: \"it's C:\\\\tmp\"",
+        )
+        .unwrap();
+        let transformer = config.transformer.transformer("db", "notes", "message");
+        let transformers =
+            std::collections::HashMap::from([("notes.message".to_string(), &transformer)]);
+        let input = r"INSERT INTO `notes` (`message`, `other`) VALUES ('original', 'don\'t');";
+        let tokens = super::get_tokens_from_query_str(input);
+        let (_, columns) = super::transform_columns("notes", &tokens, &transformers);
+        let query = super::to_query(
+            None,
+            super::InsertIntoQuery {
+                table_name: "notes".into(),
+                columns,
+            },
+        );
+        assert_eq!(
+            std::str::from_utf8(query.data()).unwrap(),
+            r"INSERT INTO `notes` (`message`, `other`) VALUES ('it\'s C:\\tmp', 'don\'t');"
+        );
     }
 
     #[test]

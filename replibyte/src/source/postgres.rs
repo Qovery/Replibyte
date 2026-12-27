@@ -617,6 +617,30 @@ mod tests {
     }
 
     #[test]
+    fn constant_values_keep_sql_number_and_string_literals() {
+        let config: crate::config::TransformerTypeConfig = serde_yaml::from_str(
+            "transformer_name: constant\ntransformer_options: {integer: 7, float: 1.5, string: \"it's fixed\"}",
+        )
+        .unwrap();
+        let transformer = config.transformer("public", "invoices", "total");
+        let query = to_query(
+            Some("public"),
+            InsertIntoQuery {
+                table_name: "invoices".into(),
+                columns: vec![
+                    transformer.transform(Column::NumberValue("quantity".into(), 42)),
+                    transformer.transform(Column::FloatNumberValue("total".into(), 3.75)),
+                    transformer.transform(Column::StringValue("note".into(), "old".into())),
+                ],
+            },
+        );
+        assert_eq!(
+            query.data(),
+            b"INSERT INTO public.invoices (quantity, total, note) VALUES (7, 1.5, 'it''s fixed');"
+        );
+    }
+
+    #[test]
     fn test_to_row() {
         let query = to_query(
             None,

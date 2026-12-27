@@ -1,3 +1,4 @@
+use crate::transformer::constant::{ConstantTransformer, ConstantTransformerOptions};
 use crate::transformer::credit_card::CreditCardTransformer;
 use crate::transformer::custom_wasm::{CustomWasmTransformer, CustomWasmTransformerOptions};
 use crate::transformer::email::EmailTransformer;
@@ -291,6 +292,7 @@ pub enum TransformerTypeConfig {
     PhoneNumber,
     CreditCard,
     Redacted(Option<RedactedTransformerOptions>),
+    Constant(ConstantTransformerOptions),
     Transient,
     CustomWasm(CustomWasmTransformerOptions),
 }
@@ -346,6 +348,12 @@ impl TransformerTypeConfig {
                     options,
                 ))
             }
+            TransformerTypeConfig::Constant(options) => Box::new(ConstantTransformer::new(
+                database_name,
+                table_name,
+                column_name,
+                options.clone(),
+            )),
             TransformerTypeConfig::Transient => Box::new(TransientTransformer::new(
                 database_name,
                 table_name,

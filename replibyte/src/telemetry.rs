@@ -117,6 +117,7 @@ impl TelemetryClient {
                                 TransformerTypeConfig::PhoneNumber => "phone-number",
                                 TransformerTypeConfig::CreditCard => "credit-card",
                                 TransformerTypeConfig::Redacted(_) => "redacted",
+                                TransformerTypeConfig::Constant(_) => "constant",
                                 TransformerTypeConfig::Transient => "transient",
                                 TransformerTypeConfig::CustomWasm(_) => "custom-wasm",
                             });

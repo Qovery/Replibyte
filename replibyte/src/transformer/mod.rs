@@ -1,3 +1,4 @@
+use crate::transformer::constant::ConstantTransformer;
 use crate::transformer::credit_card::CreditCardTransformer;
 use crate::transformer::custom_wasm::CustomWasmTransformer;
 use crate::transformer::email::EmailTransformer;
@@ -9,6 +10,7 @@ use crate::transformer::redacted::RedactedTransformer;
 use crate::transformer::transient::TransientTransformer;
 use crate::types::Column;
 
+pub mod constant;
 pub mod credit_card;
 pub mod email;
 pub mod first_name;
@@ -29,6 +31,7 @@ pub fn transformers() -> Vec<Box<dyn Transformer>> {
         Box::new(PhoneNumberTransformer::default()),
         Box::new(RandomTransformer::default()),
         Box::new(KeepFirstCharTransformer::default()),
+        Box::new(ConstantTransformer::default()),
         Box::new(TransientTransformer::default()),
         Box::new(CreditCardTransformer::default()),
         Box::new(RedactedTransformer::default()),
