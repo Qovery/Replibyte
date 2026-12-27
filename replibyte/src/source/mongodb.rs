@@ -129,9 +129,30 @@ pub fn recursively_transform_bson(
     bson: Bson,
     transformers: &HashMap<String, &Box<dyn Transformer + '_>>,
     wildcard_keys: &HashSet<String>,
-) -> Bson {
+) -> Result<Bson, Error> {
+    let transform_integer = |input: i128| -> Result<(i128, bool), Error> {
+        let Some(transformer) = transformers.get(&key) else {
+            return Ok((input, false));
+        };
+        let column = transformer.transform(Column::NumberValue(key.clone(), input));
+        let number = column.number_value().ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("expected an integer for {key}"),
+            )
+        })?;
+        // Random deliberately generates wider values. A configured constant
+        // must instead be preserved exactly.
+        Ok((*number, transformer.id() == "constant"))
+    };
+    let out_of_range = |kind| {
+        Error::new(
+            ErrorKind::InvalidData,
+            format!("constant for {key} exceeds BSON {kind} range"),
+        )
+    };
     let mut column;
-    match bson {
+    Ok(match bson {
         Bson::String(value) => {
             column = Column::StringValue(key.clone(), value.clone());
             column = match transformers.get(key.as_str()) {
@@ -165,7 +186,7 @@ pub fn recursively_transform_bson(
                         wildcard_keys,
                     )
                 })
-                .collect::<Vec<Bson>>();
+                .collect::<Result<Vec<Bson>, _>>()?;
             Bson::Array(new_arr)
         }
         Bson::Document(nested_doc) => Bson::Document(recursively_transform_document(
@@ -173,23 +194,23 @@ pub fn recursively_transform_bson(
             nested_doc,
             transformers,
             wildcard_keys,
-        )),
+        )?),
         Bson::Null => Bson::Null,
         Bson::Int32(value) => {
-            column = Column::NumberValue(key.clone(), value as i128);
-            column = match transformers.get(key.as_str()) {
-                Some(transformer) => transformer.transform(column), // apply transformation on the column
-                None => column,
-            };
-            Bson::Int32(column.number_value().map(|&n| n as i32).unwrap())
+            let (n, exact) = transform_integer(value.into())?;
+            Bson::Int32(if exact {
+                i32::try_from(n).map_err(|_| out_of_range("Int32"))?
+            } else {
+                n as i32
+            })
         }
         Bson::Int64(value) => {
-            column = Column::NumberValue(key.clone(), value as i128);
-            column = match transformers.get(key.as_str()) {
-                Some(transformer) => transformer.transform(column), // apply transformation on the column
-                None => column,
-            };
-            Bson::Int64(column.number_value().map(|&n| n as i64).unwrap())
+            let (n, exact) = transform_integer(value.into())?;
+            Bson::Int64(if exact {
+                i64::try_from(n).map_err(|_| out_of_range("Int64"))?
+            } else {
+                n as i64
+            })
         }
         // ALL OF THE NEXT TYPES ARE NOT TRANSFORMABLE (yet?)
         Bson::ObjectId(oid) => Bson::ObjectId(oid),
@@ -206,7 +227,7 @@ pub fn recursively_transform_bson(
         Bson::Decimal128(decimal) => Bson::Decimal128(decimal),
         Bson::Undefined => Bson::Undefined,
         Bson::DbPointer(db_pointer) => Bson::DbPointer(db_pointer),
-    }
+    })
 }
 
 pub fn recursively_transform_document(
@@ -214,7 +235,7 @@ pub fn recursively_transform_document(
     mut original_doc: Document,
     transformers: &HashMap<String, &Box<dyn Transformer + '_>>,
     wildcard_keys: &HashSet<String>,
-) -> Document {
+) -> Result<Document, Error> {
     for (key, bson) in original_doc.clone() {
         original_doc.insert(
             key.clone(),
@@ -223,10 +244,10 @@ pub fn recursively_transform_document(
                 bson,
                 transformers,
                 wildcard_keys,
-            ),
+            )?,
         );
     }
-    original_doc
+    Ok(original_doc)
 }
 
 pub(crate) fn find_all_keys_with_array_wildcard_op(
@@ -277,7 +298,7 @@ pub fn read_and_transform<R: Read, F: FnMut(OriginalQuery, Query)>(
 
     let original_query = Query(archive.clone().into_bytes()?);
 
-    archive.alter_docs(|prefixed_collections| {
+    archive.alter_docs(|prefixed_collections| -> Result<(), Error> {
         for (prefix, collection) in prefixed_collections.to_owned() {
             let mut new_collection = vec![];
             for doc in collection {
@@ -286,12 +307,13 @@ pub fn read_and_transform<R: Read, F: FnMut(OriginalQuery, Query)>(
                     doc,
                     &transformer_by_db_and_table_and_column_name,
                     &wildcard_keys,
-                );
+                )?;
                 new_collection.push(new_doc);
             }
             prefixed_collections.insert(prefix, new_collection);
         }
-    });
+        Ok(())
+    })?;
 
     let query = Query(archive.into_bytes()?);
 
@@ -405,6 +427,33 @@ mod tests {
     }
 
     #[test]
+    fn constant_respects_bson_integer_width_in_nested_documents() {
+        for (value, original, expected) in [
+            ("2147483647", Bson::Int32(0), Some(Bson::Int32(i32::MAX))),
+            ("2147483648", Bson::Int32(0), None),
+            ("-2147483649", Bson::Int32(0), None),
+            ("2147483648", Bson::Int64(0), Some(Bson::Int64(2147483648))),
+            ("9223372036854775808", Bson::Int64(0), None),
+        ] {
+            let config: crate::config::ColumnConfig = serde_yaml::from_str(&format!(
+                "name: amounts.0\ntransformer_name: constant\ntransformer_options: {{integer: {value}}}"
+            )).unwrap();
+            let transformer = config.transformer.transformer("db", "sales", "amounts.0");
+            let transformers = HashMap::from([("db.sales.amounts.0".to_string(), &transformer)]);
+            let result = recursively_transform_document(
+                "db.sales".into(),
+                doc! {"amounts": [original]},
+                &transformers,
+                &HashSet::new(),
+            );
+            match expected {
+                Some(n) => assert_eq!(result.unwrap(), doc! {"amounts": [n]}),
+                None => assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData),
+            }
+        }
+    }
+
+    #[test]
     fn recursive_document_transform() {
         let database_name = "test";
         let table_name = "users";
@@ -443,7 +492,8 @@ mod tests {
             doc,
             &transformers,
             &HashSet::new(),
-        );
+        )
+        .unwrap();
 
         // Assert transformed values are not equal to original values
         // no_nest
@@ -519,7 +569,8 @@ mod tests {
             doc,
             &transformers,
             &wildcard_keys,
-        );
+        )
+        .unwrap();
 
         // Assert transformed values are not equal to original values
         let arr = transformed_doc

@@ -303,6 +303,11 @@ The transformer selects the option by the type of each input value. Omitted
 options default to `0`, `0.0` and the empty string respectively. Nulls and
 other types are unchanged.
 
+For integers outside the YAML reader's 64-bit range, use a quoted decimal
+such as `integer: "18446744073709551616"`. The value must fit a signed
+128-bit integer. MongoDB also requires that the replacement fit the original
+BSON type (Int32 or Int64). A value outside that range stops the dump.
+
 ## Transient
 
 Does not change anything (good for testing purpose)

@@ -5,9 +5,40 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConstantTransformerOptions {
-    integer: i64,
+    #[serde(
+        deserialize_with = "deserialize_integer",
+        serialize_with = "serialize_integer"
+    )]
+    integer: i128,
     float: f64,
     string: String,
+}
+
+// Flattened YAML options pass through Serde's 64-bit buffered number types.
+// Accept a quoted decimal as well so larger values never pass through f64.
+fn deserialize_integer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i128, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Integer {
+        Signed(i64),
+        Unsigned(u64),
+        Decimal(String),
+    }
+    match Integer::deserialize(deserializer)? {
+        Integer::Signed(n) => Ok(n.into()),
+        Integer::Unsigned(n) => Ok(n.into()),
+        Integer::Decimal(s) => s.parse().map_err(serde::de::Error::custom),
+    }
+}
+
+fn serialize_integer<S: serde::Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+    if let Ok(n) = i64::try_from(*value) {
+        serializer.serialize_i64(n)
+    } else {
+        serializer.collect_str(value)
+    }
 }
 
 #[derive(Default)]
@@ -60,7 +91,7 @@ impl Transformer for ConstantTransformer {
 
     fn transform(&self, column: Column) -> Column {
         match column {
-            Column::NumberValue(name, _) => Column::NumberValue(name, self.options.integer.into()),
+            Column::NumberValue(name, _) => Column::NumberValue(name, self.options.integer),
             Column::FloatNumberValue(name, _) => Column::FloatNumberValue(name, self.options.float),
             Column::StringValue(name, _) => Column::StringValue(name, self.options.string.clone()),
             other => other,
@@ -72,6 +103,43 @@ impl Transformer for ConstantTransformer {
 mod tests {
     use crate::config::ColumnConfig;
     use crate::types::Column;
+
+    #[test]
+    fn constant_accepts_wide_integers() {
+        let config: ColumnConfig = serde_yaml::from_str(
+            "name: total\ntransformer_name: constant\ntransformer_options: {integer: 18446744073709551615}",
+        )
+        .unwrap();
+        let transformer = config
+            .transformer
+            .transformer("public", "invoices", "total");
+        let result = transformer.transform(Column::NumberValue("total".into(), 1));
+        assert_eq!(result.number_value(), Some(&i128::from(u64::MAX)));
+    }
+
+    #[test]
+    fn constant_round_trips_signed_limits_and_rejects_overflow() {
+        for n in [i128::MIN, i128::MAX] {
+            let config: ColumnConfig = serde_yaml::from_str(&format!(
+                "name: total\ntransformer_name: constant\ntransformer_options: {{integer: '{n}'}}"
+            ))
+            .unwrap();
+            let encoded = serde_yaml::to_string(&config).unwrap();
+            assert_eq!(
+                serde_yaml::from_str::<ColumnConfig>(&encoded).unwrap(),
+                config
+            );
+            let transformer = config
+                .transformer
+                .transformer("public", "invoices", "total");
+            let result = transformer.transform(Column::NumberValue("total".into(), 1));
+            assert_eq!(result.number_value(), Some(&n));
+        }
+        for invalid in ["1.2", "'170141183460469231731687303715884105728'"] {
+            let yaml = format!("name: total\ntransformer_name: constant\ntransformer_options: {{integer: {invalid}}}");
+            assert!(serde_yaml::from_str::<ColumnConfig>(&yaml).is_err());
+        }
+    }
 
     #[test]
     fn replaces_values_without_changing_column_types() {
